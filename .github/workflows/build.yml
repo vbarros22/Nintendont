@@ -48,8 +48,9 @@ jobs:
               -e DEVKITPRO=/opt/devkitpro -e DEVKITPPC=/opt/devkitpro/devkitPPC -e DEVKITARM=/opt/devkitpro/devkitARM \
               devkitpro/devkitppc:$ppc sh -c 'export PATH=/opt/devkitpro/tools/bin:/opt/devkitpro/devkitPPC/bin:/opt/devkitpro/devkitARM/bin:$PATH; grep -h "_V_STRING" /opt/devkitpro/libogc/include/ogc/libversion.h; powerpc-eabi-gcc --version | head -1; arm-none-eabi-gcc --version | head -1; make forced' \
               > out/build-$ppc.log 2>&1
-            echo "make exit $?"; grep -E "_V_STRING|gcc \(|error|Error" out/build-$ppc.log | head -15
-            if ! git diff --quiet -- loader/loader.dol; then
+            rc=$?; echo "make exit $rc"; head -3 out/build-$ppc.log
+            grep -n -B4 -E "error|Error|not found" out/build-$ppc.log | head -40
+            if [ $rc -eq 0 ] && [ -f loader/loader.dol ]; then
               echo "SUCCESS with devkitppc:$ppc devkitarm:$arm" | tee out/TAG.txt
               cp loader/loader.dol out/boot.dol; break
             fi
