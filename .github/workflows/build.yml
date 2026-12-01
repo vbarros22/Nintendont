@@ -7,44 +7,51 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: devkitpro/devkitppc:latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install devkitARM
-        run: dkp-pacman -Sy --noconfirm devkitARM
-
-      - name: Relax new GCC errors (old code base)
+      - name: Find old devkitPro images (devkitPPC r35 / libogc 1.8.23 era)
         run: |
-          for cc in /opt/devkitpro/devkitPPC/bin/powerpc-eabi-gcc /opt/devkitpro/devkitARM/bin/arm-none-eabi-gcc; do
-            mv "$cc" "$cc.real"
-            printf '#!/bin/sh\nexec "%s.real" "$@" -Wno-error=incompatible-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int\n' "$cc" > "$cc"
-            chmod +x "$cc"
+          for repo in devkitppc devkitarm; do
+            url="https://hub.docker.com/v2/repositories/devkitpro/$repo/tags?page_size=100"
+            : > $repo.tags
+            while [ -n "$url" ] && [ "$url" != "null" ]; do
+              page=$(curl -s "$url")
+              echo "$page" | jq -r '.results[].name' >> $repo.tags
+              url=$(echo "$page" | jq -r '.next')
+            done
+            echo "== $repo"; sort $repo.tags | tr '\n' ' '; echo
           done
+          sort devkitppc.tags | grep -E '^20(19|20)[0-9]{4}$' > ppc.old
+          sort devkitarm.tags | grep -E '^20(19|20)[0-9]{4}$' > arm.old
+          comm -12 ppc.old arm.old > common.tags
+          echo "common:"; cat common.tags
 
-      - name: Build libogc 1.8.23 (version required by Nintendont)
+      - name: Build (try tags until one works)
         run: |
-          export DEVKITPRO=/opt/devkitpro
-          export DEVKITPPC=/opt/devkitpro/devkitPPC
-          export PATH=$DEVKITPRO/tools/bin:$DEVKITPPC/bin:$PATH
-          git clone --depth 1 --branch v1.8.23 https://github.com/devkitPro/libogc.git /tmp/libogc
-          cd /tmp/libogc
-          make -j4 wii cube
-          rm -rf $DEVKITPRO/libogc
-          make install
-
-      - name: Build
-        run: |
-          export DEVKITPRO=/opt/devkitpro
-          export DEVKITPPC=/opt/devkitpro/devkitPPC
-          export DEVKITARM=/opt/devkitpro/devkitARM
-          export PATH=$DEVKITPRO/tools/bin:$DEVKITPPC/bin:$DEVKITARM/bin:$PATH
-          make
+          mkdir -p out
+          for tag in $(cat common.tags); do
+            echo "::group::tag $tag"
+            rm -rf armdir && mkdir armdir
+            cid=$(docker create devkitpro/devkitarm:$tag) || { echo "::endgroup::"; continue; }
+            docker cp $cid:/opt/devkitpro/devkitARM armdir/ && docker rm $cid >/dev/null
+            git clean -xfdq -e out -e armdir -e '*.tags' -e '*.old'
+            docker run --rm -v "$PWD":/src -v "$PWD/armdir/devkitARM":/opt/devkitpro/devkitARM -w /src \
+              -e DEVKITPRO=/opt/devkitpro -e DEVKITPPC=/opt/devkitpro/devkitPPC -e DEVKITARM=/opt/devkitpro/devkitARM \
+              devkitpro/devkitppc:$tag sh -c 'cat /opt/devkitpro/libogc/include/ogc/libversion.h 2>/dev/null | grep -i "define _V_STRING"; powerpc-eabi-gcc --version | head -1 || /opt/devkitpro/devkitPPC/bin/powerpc-eabi-gcc --version | head -1; make forced' \
+              > out/build-$tag.log 2>&1
+            tail -5 out/build-$tag.log
+            echo "::endgroup::"
+            if [ -f loader/loader.dol ] && ! git diff --quiet -- loader/loader.dol; then
+              echo "SUCCESS with tag $tag"; echo "$tag" > out/TAG.txt
+              cp loader/loader.dol out/boot.dol; break
+            fi
+          done
+          test -f out/boot.dol
+          cp nintendont/meta.xml nintendont/icon.png out/
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: Nintendont-boot-dol
-          path: |
-            loader/loader.dol
-            nintendont/meta.xml
-            nintendont/icon.png
+          path: out/
