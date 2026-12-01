@@ -14,6 +14,14 @@ jobs:
       - name: Install devkitARM
         run: dkp-pacman -Sy --noconfirm devkitARM
 
+      - name: Relax new GCC errors (old code base)
+        run: |
+          for cc in /opt/devkitpro/devkitPPC/bin/powerpc-eabi-gcc /opt/devkitpro/devkitARM/bin/arm-none-eabi-gcc; do
+            mv "$cc" "$cc.real"
+            printf '#!/bin/sh\nexec "%s.real" "$@" -Wno-error=incompatible-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int\n' "$cc" > "$cc"
+            chmod +x "$cc"
+          done
+
       - name: Build
         run: |
           export DEVKITPRO=/opt/devkitpro
