@@ -69,7 +69,7 @@ jobs:
       - name: Publish test build to the test-build branch
         run: |
           cd out
-          git init -q -b test-build
+          git init -q -b test-build-${GITHUB_REF_NAME}
           git -c user.name=ci -c user.email=ci@localhost add boot.dol meta.xml icon.png TAG.txt
           git -c user.name=ci -c user.email=ci@localhost commit -qm "Test build of ${GITHUB_SHA}"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" test-build
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" test-build-${GITHUB_REF_NAME}
