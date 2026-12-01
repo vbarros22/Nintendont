@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,7 +35,7 @@ jobs:
         run: |
           set +e
           mkdir -p out
-          for pair in 20200730:20200730 20200704:20200730 20190212:20190212; do
+          for pair in 20190212:20190212; do
             ppc=${pair%%:*}; arm=${pair##*:}
             echo "===== devkitppc:$ppc + devkitarm:$arm"
             sudo rm -rf /opt/devkitpro && sudo mkdir -p /opt/devkitpro
@@ -62,3 +65,11 @@ jobs:
         with:
           name: Nintendont-boot-dol
           path: out/
+
+      - name: Publish test build to the test-build branch
+        run: |
+          cd out
+          git init -q -b test-build
+          git -c user.name=ci -c user.email=ci@localhost add boot.dol meta.xml icon.png TAG.txt
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "Test build of ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" test-build
