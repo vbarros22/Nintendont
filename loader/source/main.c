@@ -1481,10 +1481,14 @@ int main(int argc, char **argv)
 				break;
 		}
 	}
-	if((ncfg->Config & NIN_CFG_MEMCARDEMU) == 0) //setup real sram video
+	// The IPL reads SRAM, so set it up whenever an IPL is used, even with
+	// memory card emulation (a PAL IPL run leaves PAL settings behind).
+	if(((ncfg->Config & NIN_CFG_MEMCARDEMU) == 0) || useipl) //setup real sram video
 	{
 		syssram *sram;
 		sram = __SYS_LockSram();
+		if(useipl && BI2region != BI2_REGION_PAL)
+			sram->lang = ncfg->Language;
 		sram->display_offsetH = 0;	// Clear Offset
 		sram->flags		&= ~0x80;	// Clear Progmode
 		sram->flags		&= ~3;		// Clear Videomode
@@ -1669,6 +1673,7 @@ int main(int argc, char **argv)
 	write32(0x0d000004,0x22);
 	if(useipl)
 	{
+		ipl_reset_audio();
 		load_ipl(iplbuf, palIplWiiUFix);
 		*(vu32*)0xD3003420 = 0x5DEA;
 		while(*(vu32*)0xD3003420 == 0x5DEA) ;
