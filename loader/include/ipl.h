@@ -10,6 +10,5 @@
 
 int  ipl_get_pal_rev(const unsigned char *buf);
 void load_ipl(unsigned char *buf, bool wiiu_pal_fix);
-void ipl_reset_audio(void);
 
 #endif

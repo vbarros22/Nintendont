@@ -180,27 +180,3 @@ void load_ipl(unsigned char *buf, bool wiiu_pal_fix)
 
 	DCFlushRange((void*)0x81300000, IPL_ROM_FONT_SJIS - CODE_START);
 }
-
-/*
- * Put the DSP back into a cold-boot-like state (reset, then halted) before
- * jumping to the IPL. The IPL expects to boot the DSP itself; a previous
- * IPL run in the same vWii session can leave it in a state where the next
- * IPL plays no sound.
- */
-#define DSPCR_DSPRESET 0x0800
-#define DSPCR_DSPINT   0x0080
-#define DSPCR_ARINT    0x0020
-#define DSPCR_AIINT    0x0008
-#define DSPCR_HALT     0x0004
-#define DSPCR_RES      0x0001
-
-void ipl_reset_audio(void)
-{
-	vu16 *dspReg = (vu16*)0xCC005000;
-	u32 i;
-
-	dspReg[5] = (dspReg[5] & ~(DSPCR_AIINT|DSPCR_ARINT|DSPCR_DSPINT)) | (DSPCR_DSPRESET|DSPCR_RES);
-	for (i = 0; i < 1000000 && (dspReg[5] & DSPCR_RES); i++)
-		;
-	dspReg[5] = (dspReg[5] & ~(DSPCR_AIINT|DSPCR_ARINT|DSPCR_DSPINT)) | DSPCR_HALT;
-}

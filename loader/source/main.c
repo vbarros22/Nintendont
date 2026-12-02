@@ -61,6 +61,8 @@ extern u32 __SYS_GetRTC(u32 *gctime);
 extern syssram* __SYS_LockSram();
 extern u32 __SYS_UnlockSram(u32 write);
 extern u32 __SYS_SyncSram(void);
+extern syssramex* __SYS_LockSramEx();
+extern u32 __SYS_UnlockSramEx(u32 write);
 
 #define STATUS			((void*)0x90004100)
 #define STATUS_LOADING	(*(volatile unsigned int*)(0x90004100))
@@ -550,6 +552,54 @@ static u32 CheckForMultiGameAndRegion(unsigned int CurDICMD, u32 *ISOShift, u32 
 	return 0;
 }
 
+/**
+ * DIAGNOSTIC (IPL audio investigation): save SRAM, VI/DSP/AI registers and
+ * a bit of low memory to the root of the boot device as ninhw_NNN.bin.
+ */
+static void DumpHwState(void)
+{
+	static u8 dump[0x1000] ALIGNED(32);
+	u32 pos = 0, i;
+	memset(dump, 0, sizeof(dump));
+#define DUMP_TAG(t) do { memcpy(&dump[pos], t, 8); pos += 8; } while(0)
+	DUMP_TAG("SRAM----");
+	syssram *sram = __SYS_LockSram();
+	memcpy(&dump[pos], sram, 64); pos += 64;
+	__SYS_UnlockSram(0);
+	DUMP_TAG("SRAMEX--");
+	syssramex *sramex = __SYS_LockSramEx();
+	memcpy(&dump[pos], sramex, 64); pos += 64;
+	__SYS_UnlockSramEx(0);
+	DUMP_TAG("VI------");
+	for (i = 0; i < 0x80; i += 2) { *(u16*)&dump[pos] = *(vu16*)(0xCC002000 + i); pos += 2; }
+	DUMP_TAG("DSP-----");
+	for (i = 0; i < 0x40; i += 2) { *(u16*)&dump[pos] = *(vu16*)(0xCC005000 + i); pos += 2; }
+	DUMP_TAG("AI------");
+	for (i = 0; i < 0x10; i += 4) { *(u32*)&dump[pos] = *(vu32*)(0xCD806C00 + i); pos += 4; }
+	DUMP_TAG("LOW0----");
+	memcpy(&dump[pos], (void*)0x80000000, 0x100); pos += 0x100;
+	DUMP_TAG("LOW3000-");
+	memcpy(&dump[pos], (void*)0x80003000, 0x200); pos += 0x200;
+#undef DUMP_TAG
+
+	char name[32];
+	FIL f;
+	for (i = 0; i < 1000; i++)
+	{
+		snprintf(name, sizeof(name), "/ninhw_%03u.bin", (unsigned)i);
+		if (f_open_char(&f, name, FA_READ|FA_OPEN_EXISTING) != FR_OK)
+			break;
+		f_close(&f);
+	}
+	if (i < 1000 && f_open_char(&f, name, FA_WRITE|FA_CREATE_ALWAYS) == FR_OK)
+	{
+		UINT wrote;
+		f_write(&f, dump, pos, &wrote);
+		f_close(&f);
+		FlushDevices();
+	}
+}
+
 static char dev_es[] ATTRIBUTE_ALIGN(32) = "/dev/es";
 
 extern vu32 FoundVersion;
@@ -773,6 +823,8 @@ int main(int argc, char **argv)
 		if (first_slash != NULL) strncpy(launch_dir, argv[0], first_slash-argv[0]+1);
 	}
 	gprintf("launch_dir = %s\r\n", launch_dir);
+
+	DumpHwState(); // DIAGNOSTIC: PAL IPL audio investigation
 
 	// Initialize controllers.
 	// FIXME: Initialize before storage devices.
@@ -1481,14 +1533,10 @@ int main(int argc, char **argv)
 				break;
 		}
 	}
-	// The IPL reads SRAM, so set it up whenever an IPL is used, even with
-	// memory card emulation (a PAL IPL run leaves PAL settings behind).
-	if(((ncfg->Config & NIN_CFG_MEMCARDEMU) == 0) || useipl) //setup real sram video
+	if((ncfg->Config & NIN_CFG_MEMCARDEMU) == 0) //setup real sram video
 	{
 		syssram *sram;
 		sram = __SYS_LockSram();
-		if(useipl && BI2region != BI2_REGION_PAL)
-			sram->lang = ncfg->Language;
 		sram->display_offsetH = 0;	// Clear Offset
 		sram->flags		&= ~0x80;	// Clear Progmode
 		sram->flags		&= ~3;		// Clear Videomode
@@ -1673,7 +1721,6 @@ int main(int argc, char **argv)
 	write32(0x0d000004,0x22);
 	if(useipl)
 	{
-		ipl_reset_audio();
 		load_ipl(iplbuf, palIplWiiUFix);
 		*(vu32*)0xD3003420 = 0x5DEA;
 		while(*(vu32*)0xD3003420 == 0x5DEA) ;
