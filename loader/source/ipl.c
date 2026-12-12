@@ -64,58 +64,38 @@ void Descrambler(unsigned char* data, unsigned int size)
 /*
  * PAL IPL on Wii U
  * ----------------
- * At boot the IPL calls __VIInit(VI_TVMODE_PAL_INT) ("li r3,4" right
- * before the call). __VIInit programs the VI for PAL directly and also
- * stores the TV format (mode >> 2) to the OS global at 0x800000CC.
- * Booting the VI straight into PAL this way corrupts the picture on
- * Wii U. Booting it as NTSC and letting VIConfigure switch to PAL later
- * works fine, and the output is still 576i/50 Hz.
+ * At boot the IPL calls __VIInit(VI_TVMODE_PAL_INT) ("li r3,4" right before
+ * the call). __VIInit resets the VI and programs it from scratch, which a
+ * real GameCube needs at power-on. On Wii U this direct PAL init corrupts
+ * the picture. Passing NTSC instead (creedof69's 1.0 fix) shows a good
+ * picture, but leaves the Wii U's video hardware in a bad state after the
+ * session: later NTSC titles, and even the Homebrew Channel, stay black
+ * until the console is powered off.
  *
- * PAL 1.0 (fix by creedof69):
- *   li r3,4 -> li r3,0 at 0x81300520. This also sets 0x800000CC to NTSC,
- *   so the IPL only accepts NTSC discs; the Swiss "accept any region"
- *   patch is added on top.
+ * Nintendont already configures the VI and the OS TV-mode global
+ * (0x800000CC) for the game's region before jumping to the IPL, just as it
+ * does for games. So on Wii U we skip that __VIInit call: the IPL's own
+ * VIInit() then finds the VI already enabled and only reconfigures it, the
+ * way games do (PAL games without the IPL work fine on Wii U).
  *
- * PAL 1.2:
- *   The same change alone freezes 1.2: with 0x800000CC = NTSC, its
- *   VIConfigure refuses the switch to PAL ("Tried to change mode from
- *   (%d) to (%d), which is forbidden"). So we boot the VI as NTSC but
- *   keep the OS global at PAL inside __VIInit:
- *     0x81300610  li r3,4        -> li r3,0     (NTSC VI init)
- *     0x8136F784  srwi r31,r3,2  -> li r31,1    (0x800000CC = VI_PAL)
- *     0x8136F92C  slwi r3,r31,8  -> li r3,0     (DCR format = NTSC,
- *     0x8136F940  slwi r0,r31,8  -> li r0,0      as in the 1.0 fix)
- *   plus the Swiss region patch (0x81300880 / 0x813008A4).
- *   Tested on Wii U with Luigi's Mansion (PAL): IPL, 50 Hz, languages OK.
+ *   PAL 1.0: "bl __VIInit" at 0x81300524
+ *   PAL 1.2: "bl __VIInit" at 0x81300614
  *
- * Every patch checks the original instruction first, so an unknown dump
- * is never modified.
+ * The call is only patched after checking that it really is a "bl" to
+ * __VIInit, so an unknown dump is never modified.
  */
 #define IPL_RAM_BASE      0x81300000
+#define IPL_RAM_END       (IPL_RAM_BASE + IPL_ROM_FONT_SJIS - CODE_START)
 #define IPL_BUF_OFS(addr) ((addr) - IPL_RAM_BASE + CODE_START)
 
 #define PAL10_TVMODE_ADDR 0x81300520
 #define PAL12_TVMODE_ADDR 0x81300610
 #define LI_R3_4           0x38600004
+#define PPC_NOP           0x60000000
 
-typedef struct {
-	u32 addr;
-	u32 orig;
-	u32 patch;
-} ipl_patch;
-
-static const ipl_patch pal10_wiiu[] = {
-	{ 0x81300520, 0x38600004, 0x38600000 }, // li r3,0: NTSC VI init
-};
-
-static const ipl_patch pal12_wiiu[] = {
-	{ 0x81300610, 0x38600004, 0x38600000 }, // li r3,0: NTSC VI init
-	{ 0x8136F784, 0x547FF0BE, 0x3BE00001 }, // li r31,1: 0x800000CC = PAL
-	{ 0x8136F92C, 0x57E3402E, 0x38600000 }, // li r3,0: DCR fmt NTSC
-	{ 0x8136F940, 0x57E0402E, 0x38000000 }, // li r0,0: DCR fmt NTSC
-	{ 0x81300880, 0x38600000, 0x38600001 }, // accept any region (Swiss)
-	{ 0x813008A4, 0x38600000, 0x38600001 },
-};
+// 0x10 bytes into __VIInit: "srwi r31,r3,2" (tv format = mode >> 2)
+#define VIINIT_SRWI_OFS   0x10
+#define SRWI_R31_R3_2     0x547FF0BE
 
 // Read one 32-bit word of IPL code from the still-scrambled file buffer.
 // The descrambler is a position-dependent XOR stream that starts at
@@ -144,16 +124,21 @@ int ipl_get_pal_rev(const unsigned char *buf)
 	return IPL_PAL_REV_UNKNOWN;
 }
 
-// Apply a patch list only if every original instruction matches.
-static bool apply_patches(const ipl_patch *p, int count)
+static bool is_bl_to_viinit(u32 addr)
 {
-	int i;
-	for (i = 0; i < count; i++)
-		if (*(vu32*)p[i].addr != p[i].orig)
-			return false;
-	for (i = 0; i < count; i++)
-		*(vu32*)p[i].addr = p[i].patch;
-	return true;
+	u32 ins = *(vu32*)addr;
+	s32 off;
+	u32 target;
+
+	if ((ins & 0xFC000003) != 0x48000001) // bl
+		return false;
+	off = ins & 0x03FFFFFC;
+	if (off & 0x02000000)
+		off -= 0x04000000;
+	target = addr + off;
+	if (target < IPL_RAM_BASE || target + VIINIT_SRWI_OFS + 4 > IPL_RAM_END)
+		return false;
+	return *(vu32*)(target + VIINIT_SRWI_OFS) == SRWI_R31_R3_2;
 }
 
 void load_ipl(unsigned char *buf, bool wiiu_pal_fix)
@@ -163,19 +148,15 @@ void load_ipl(unsigned char *buf, bool wiiu_pal_fix)
 
 	if (wiiu_pal_fix)
 	{
+		u32 tvmode = 0;
 		if (*(vu32*)PAL12_TVMODE_ADDR == LI_R3_4)
-		{
-			apply_patches(pal12_wiiu, sizeof(pal12_wiiu) / sizeof(pal12_wiiu[0]));
-		}
+			tvmode = PAL12_TVMODE_ADDR;
 		else if (*(vu32*)PAL10_TVMODE_ADDR == LI_R3_4)
-		{
-			if (apply_patches(pal10_wiiu, sizeof(pal10_wiiu) / sizeof(pal10_wiiu[0])))
-			{
-				// Accept any region code (Swiss / Better-Nintendont, PAL 1.0)
-				*(vs16*)0x8130077E = 1;
-				*(vs16*)0x813007A2 = 1;
-			}
-		}
+			tvmode = PAL10_TVMODE_ADDR;
+
+		// Skip __VIInit: Nintendont has already set up the VI.
+		if (tvmode && is_bl_to_viinit(tvmode + 4))
+			*(vu32*)(tvmode + 4) = PPC_NOP;
 	}
 
 	DCFlushRange((void*)0x81300000, IPL_ROM_FONT_SJIS - CODE_START);
