@@ -1,0 +1,75 @@
+name: Build Nintendont
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find old devkitPro images (devkitPPC r35 / libogc 1.8.23 era)
+        run: |
+          for repo in devkitppc devkitarm; do
+            url="https://hub.docker.com/v2/repositories/devkitpro/$repo/tags?page_size=100"
+            : > $repo.tags
+            while [ -n "$url" ] && [ "$url" != "null" ]; do
+              page=$(curl -s "$url")
+              echo "$page" | jq -r '.results[].name' >> $repo.tags
+              url=$(echo "$page" | jq -r '.next')
+            done
+            echo "== $repo"; sort $repo.tags | tr '\n' ' '; echo
+          done
+          sort devkitppc.tags | grep -E '^20(19|20)[0-9]{4}$' > ppc.old
+          sort devkitarm.tags | grep -E '^20(19|20)[0-9]{4}$' > arm.old
+          comm -12 ppc.old arm.old > common.tags
+          echo "common:"; cat common.tags
+
+      - name: Build (try tags until one works)
+        shell: bash
+        run: |
+          set +e
+          mkdir -p out
+          for pair in 20190212:20190212; do
+            ppc=${pair%%:*}; arm=${pair##*:}
+            echo "===== devkitppc:$ppc + devkitarm:$arm"
+            sudo rm -rf /opt/devkitpro && sudo mkdir -p /opt/devkitpro
+            c1=$(docker create devkitpro/devkitppc:$ppc true); c2=$(docker create devkitpro/devkitarm:$arm true)
+            sudo docker cp -L $c1:/opt/devkitpro/. /opt/devkitpro/
+            sudo docker cp -L $c2:/opt/devkitpro/devkitARM /opt/devkitpro/devkitARM
+            docker rm $c1 $c2 >/dev/null
+            export DEVKITPRO=/opt/devkitpro DEVKITPPC=/opt/devkitpro/devkitPPC DEVKITARM=/opt/devkitpro/devkitARM
+            export PATH=$DEVKITPRO/tools/bin:$DEVKITPPC/bin:$DEVKITARM/bin:$PATH
+            grep -h "_V_STRING" $DEVKITPRO/libogc/include/ogc/libversion.h
+            powerpc-eabi-gcc --version | head -1; arm-none-eabi-gcc --version | head -1
+            git checkout -q -- loader/loader.dol
+            git clean -xfdq -e out
+            make forced > out/build-$ppc.log 2>&1
+            rc=$?; echo "make exit $rc"
+            grep -n -B4 -E " error|Error [0-9]|not found" out/build-$ppc.log | head -40
+            if [ $rc -eq 0 ] && [ -f loader/loader.dol ]; then
+              echo "SUCCESS with devkitppc:$ppc devkitarm:$arm" | tee out/TAG.txt
+              cp loader/loader.dol out/boot.dol; break
+            fi
+          done
+          cp nintendont/meta.xml nintendont/icon.png out/
+          test -f out/boot.dol
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nintendont-boot-dol
+          path: out/
+
+      - name: Publish test build to the test-build branch
+        run: |
+          cd out
+          git init -q -b test-build-${GITHUB_REF_NAME}
+          git -c user.name=ci -c user.email=ci@localhost add boot.dol meta.xml icon.png TAG.txt
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "Test build of ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" test-build-${GITHUB_REF_NAME}
