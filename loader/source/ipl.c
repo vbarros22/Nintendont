@@ -141,6 +141,13 @@ static bool is_bl_to_viinit(u32 addr)
 	return *(vu32*)(target + VIINIT_SRWI_OFS) == SRWI_R31_R3_2;
 }
 
+// Swiss "accept any region": make a "li r3,<n>" return 1 instead.
+static void patch_li_r3_1(u32 addr)
+{
+	if ((*(vu32*)addr & 0xFFFF0000) == 0x38600000)
+		*(vu32*)addr = 0x38600001;
+}
+
 void load_ipl(unsigned char *buf, bool wiiu_pal_fix)
 {
 	Descrambler(buf + DECRYPT_START, IPL_ROM_FONT_SJIS - DECRYPT_START);
@@ -156,7 +163,22 @@ void load_ipl(unsigned char *buf, bool wiiu_pal_fix)
 
 		// Skip __VIInit: Nintendont has already set up the VI.
 		if (tvmode && is_bl_to_viinit(tvmode + 4))
+		{
 			*(vu32*)(tvmode + 4) = PPC_NOP;
+
+			// Without __VIInit the IPL no longer detects its own region
+			// and rejects PAL discs, so accept any region code (Swiss).
+			if (tvmode == PAL12_TVMODE_ADDR)
+			{
+				patch_li_r3_1(0x81300880);
+				patch_li_r3_1(0x813008A4);
+			}
+			else
+			{
+				patch_li_r3_1(0x8130077C);
+				patch_li_r3_1(0x813007A0);
+			}
+		}
 	}
 
 	DCFlushRange((void*)0x81300000, IPL_ROM_FONT_SJIS - CODE_START);
